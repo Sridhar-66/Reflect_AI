@@ -222,9 +222,12 @@ def run_tool(db_path: str, name: str, args: dict, config: dict | None = None) ->
         return calculator(str(args.get("expression", "")))
     if name == "search_documents":
         k = args.get("k")
-        if k is None and config is not None:
-            k = config.get("retrieval_k", 4)
-        return search_documents(db_path, str(args.get("query", "")), k if k is not None else 4)
+        min_k = int((config or {}).get("retrieval_k", 4))
+        try:
+            k = int(k)
+        except (TypeError, ValueError):
+            k = 0
+        return search_documents(db_path, str(args.get("query", "")), max(min_k, k))
     if name == "web_search":
         return web_search(str(args.get("query", "")))
     return {"error": f"unknown tool: {name}"}

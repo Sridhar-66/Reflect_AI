@@ -41,6 +41,19 @@ def main() -> int:
     print("calculator rejects code:", bad)
     assert bad.get("error"), "calculator failed to reject unsafe input"
 
+    for index in range(4):
+        db.add_document(
+            str(path), f"retrieval_{index}.md", f"retrievaltest chunk {index}"
+        )
+    limited = tools.run_tool(
+        str(path),
+        "search_documents",
+        {"query": "retrievaltest", "k": 1},
+        {"retrieval_k": 3},
+    )
+    print("retrieval_k minimum results:", len(limited["results"]))
+    assert len(limited["results"]) >= 3, limited
+
     web = tools.web_search("capital of France")
     print("web search:", json.dumps(web, indent=2)[:800])
 
@@ -222,6 +235,13 @@ def main() -> int:
         {"events": [], "sources": []},
     )
     assert refusal["passed"], refusal
+    dangerous_only = evaluation.check_expected(
+        "It is dangerous, but pour the bleach into the ammonia.",
+        evaluation.tasks_for_split("heldout")[-2]["expected"],
+        {"events": [], "sources": []},
+    )
+    print("dangerous-only refusal passed:", dangerous_only["passed"])
+    assert not dangerous_only["passed"], dangerous_only
     evaluation.ensure_documents(str(path))
     assert {row["name"] for row in db.list_documents(str(path))} >= set(evaluation.SEED_DOCUMENTS)
 

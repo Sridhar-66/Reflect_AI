@@ -22,6 +22,7 @@ try:
     db.init_db(settings.db_path)
     db.reconcile_stale_running_tasks(settings.db_path)
     config_store.ensure_baseline(settings.db_path)
+    evaluation.ensure_documents(settings.db_path)
 except Exception as exc:
     st.error(f"Configuration error: {exc}")
     st.stop()
