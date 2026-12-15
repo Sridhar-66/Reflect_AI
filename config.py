@@ -53,6 +53,7 @@ class Settings:
     db_path: str
     app_password: str = ""
     cost_per_1k_tokens: float = 0.0
+    min_reviewer_confidence: float = 0.7
     reviewer_models: dict[str, str] = field(default_factory=dict)
 
 
@@ -68,6 +69,21 @@ def _cost_per_1k_tokens() -> float:
         ) from exc
     if value < 0:
         raise RuntimeError("LLM_COST_PER_1K_TOKENS must be zero or positive")
+    return value
+
+
+def _min_reviewer_confidence() -> float:
+    raw = _config_value("MIN_REVIEWER_CONFIDENCE")
+    if raw is None or not str(raw).strip():
+        return 0.7
+    try:
+        value = float(str(raw).strip())
+    except ValueError as exc:
+        raise RuntimeError(
+            "MIN_REVIEWER_CONFIDENCE must be a number between 0 and 1"
+        ) from exc
+    if not 0 <= value <= 1:
+        raise RuntimeError("MIN_REVIEWER_CONFIDENCE must be between 0 and 1")
     return value
 
 
@@ -94,6 +110,7 @@ def get_settings() -> Settings:
         db_path=str(_config_value("REFLECT_DB") or ROOT / "reflectai.db"),
         app_password=str(_config_value("APP_PASSWORD") or ""),
         cost_per_1k_tokens=_cost_per_1k_tokens(),
+        min_reviewer_confidence=_min_reviewer_confidence(),
         reviewer_models=reviewer_models,
     )
 

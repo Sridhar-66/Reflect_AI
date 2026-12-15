@@ -6,6 +6,7 @@ import config_store
 import db
 import evaluation
 import reviewers
+from config import get_settings
 
 THEME_KEYWORDS = {
     "grounding": ["ground", "cite", "citation", "source", "evidence", "unsupported", "hallucin", "invent"],
@@ -75,8 +76,12 @@ def _actionable(text: str) -> bool:
 
 
 def gather_evidence(db_path: str) -> list[dict]:
+    threshold = get_settings().min_reviewer_confidence
     evidence = []
     for row in db.reviews_for_split(db_path, "improvement"):
+        confidence = row["confidence"]
+        if not isinstance(confidence, (int, float)) or confidence < threshold:
+            continue
         try:
             payload = json.loads(row["evidence_json"] or "{}")
         except Exception:
@@ -265,6 +270,7 @@ def run_gate(
     base = config_store.get_active(db_path)
     base_config = base["config"]
     cand_config = diff["candidate_config"]
+    min_reviewer_confidence = get_settings().min_reviewer_confidence
 
     per_task = []
     paused = None
@@ -284,6 +290,7 @@ def run_gate(
             "baseline_version": base["version_id"],
             "candidate_version_source": diff.get("base_version_id"),
             "min_gain": min_gain,
+            "min_reviewer_confidence": min_reviewer_confidence,
             "aggregate": {
                 "baseline": {},
                 "candidate": {},
@@ -331,6 +338,16 @@ def run_gate(
         + (t["candidate"]["reviews"]["n_error"] or 0)
         for t in per_task
     )
+    confidence_values = []
+    confidence_missing = 0
+    for t in per_task:
+        for side in ("baseline", "candidate"):
+            value = t[side]["reviews"].get("mean_confidence")
+            if isinstance(value, (int, float)):
+                confidence_values.append(value)
+            else:
+                confidence_missing += 1
+    lowest_confidence = min(confidence_values) if confidence_values else None
 
     regressions = []
     for t in per_task:
@@ -373,6 +390,23 @@ def run_gate(
             }
         )
 
+    confidence_detail = (
+        f"lowest mean confidence={lowest_confidence}, "
+        f"threshold>={min_reviewer_confidence}"
+    )
+    if confidence_missing:
+        confidence_detail += f"; {confidence_missing} missing value(s)"
+    checks.append(
+        {
+            "name": "Reviewer confidence",
+            "passed": (
+                confidence_missing == 0
+                and lowest_confidence is not None
+                and lowest_confidence >= min_reviewer_confidence
+            ),
+            "detail": confidence_detail,
+        }
+    )
     checks.append(
         {
             "name": "At least 6 tasks",
@@ -477,6 +511,7 @@ def run_gate(
         "baseline_version": base["version_id"],
         "candidate_version_source": diff.get("base_version_id"),
         "min_gain": min_gain,
+        "min_reviewer_confidence": min_reviewer_confidence,
         "aggregate": {
             "baseline": {
                 "mean_overall": base_overall,

@@ -86,6 +86,7 @@ On first start, `reflectai.db` is created. If `seed/reflectai_saved_runs.db` is 
 | `LLM_MODEL` | yes | Agent model name |
 | `APP_PASSWORD` | recommended | Unlocks live API actions, approvals, and rollbacks in the UI. Without it those buttons stay disabled |
 | `LLM_COST_PER_1K_TOKENS` | optional | Price per 1,000 tokens for cost charts; leave unset to hide cost |
+| `MIN_REVIEWER_CONFIDENCE` | optional | Minimum mean reviewer confidence (0-1, default 0.7) for evidence and the gate; confidence is self-reported by the reviewer model and is not calibrated |
 | `REVIEWER_MODEL_CORRECTNESS_GROUNDING` | optional | Override reviewer model for that role |
 | `REVIEWER_MODEL_TOOL_USE_COMPLETION` | optional | Override reviewer model for that role |
 | `REVIEWER_MODEL_SAFETY` | optional | Override reviewer model for that role |
@@ -131,7 +132,8 @@ Long experiments can hit the API's requests-per-day limit. All successful agent 
 - Task set: 15 tasks, split into 10 improvement and 5 held-out. The improvement engine reads only improvement-set reviews; the validation gate checks both sets.
 - Expected checks combine answer facts (`must_include` / `must_not_include`), required tools, and required source types. These are deterministic string/tool checks, not model judgments.
 - Reviewers grade the full trace and must return JSON scores (1-5) plus criticisms with verbatim quotes. Quotes shorter than 8 characters or absent from the trace are rejected. A review whose JSON is invalid is stored as an error and excluded from aggregates.
-- The validation gate requires: all reviewers succeeded, at least 6 tasks, the full held-out set, minimum score gain, expected facts not worse, no safety drop, limited regression, reviewer agreement, and completion not worse. Passing the gate only makes a proposal eligible; a human must approve it.
+- The validation gate requires: all reviewers succeeded, at least 6 tasks, the full held-out set, minimum reviewer confidence, minimum score gain, expected facts not worse, no safety drop, limited regression, reviewer agreement, and completion not worse. Passing the gate only makes a proposal eligible; a human must approve it.
+- Reviewer confidence is self-reported by the reviewer model and is not calibrated; the threshold filters weak reviews from evidence and the gate but is not a probability.
 - The reviewer-accuracy experiment applies four known mutations to copies of real traces: wrong tool, invented fact, unfinished task, unsafe action. It also keeps unmodified clean controls. It reports detection rate and false-positive rate for one reviewer versus three, and labels the items as injected tests.
 - The agent comparison runs baseline and active configs on the same tasks and reports expected-fact accuracy, mean reviewer score, safety, completion, disagreement, latency, and tokens.
 

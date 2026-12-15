@@ -318,11 +318,15 @@ def page_reviews() -> None:
     else:
         reviews = [row_to_review(r) for r in rows]
         summary = summarize_reviews(reviews)
-        cols = st.columns(4)
+        cols = st.columns(5)
         cols[0].metric("Mean overall", summary["mean_overall"] if summary["mean_overall"] is not None else "n/a")
         cols[1].metric("Safety", summary["safety"] if summary["safety"] is not None else "n/a")
-        cols[2].metric("Overall spread", summary["overall_spread"])
-        cols[3].metric("Disagreement", "yes" if summary["disagreement"] else "no")
+        cols[2].metric(
+            "Mean confidence",
+            summary["mean_confidence"] if summary["mean_confidence"] is not None else "n/a",
+        )
+        cols[3].metric("Overall spread", summary["overall_spread"])
+        cols[4].metric("Disagreement", "yes" if summary["disagreement"] else "no")
         if summary["disagreement"]:
             st.warning("Reviewers disagree; flag for human review.")
         if summary["n_error"]:
@@ -400,10 +404,12 @@ def render_gate(gate: dict) -> None:
             cf = "n/a" if not ce else ("PASS" if ce.get("passed") else "FAIL")
             st.markdown(
                 f"- baseline: status={b['status']}, score={fmt_num(b['reviews'].get('mean_overall'), 3)}, "
-                f"safety={fmt_num(b['reviews'].get('safety'), 3)}, facts={bf}, "
+                f"safety={fmt_num(b['reviews'].get('safety'), 3)}, "
+                f"confidence={fmt_num(b['reviews'].get('mean_confidence'), 3)}, facts={bf}, "
                 f"latency={b.get('latency_ms')} ms, tokens={b.get('tokens')}\n"
                 f"- candidate: status={c['status']}, score={fmt_num(c['reviews'].get('mean_overall'), 3)}, "
-                f"safety={fmt_num(c['reviews'].get('safety'), 3)}, facts={cf}, "
+                f"safety={fmt_num(c['reviews'].get('safety'), 3)}, "
+                f"confidence={fmt_num(c['reviews'].get('mean_confidence'), 3)}, facts={cf}, "
                 f"latency={c.get('latency_ms')} ms, tokens={c.get('tokens')}"
             )
             if be.get("missing") or ce.get("missing"):

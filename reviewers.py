@@ -293,10 +293,16 @@ def summarize_reviews(reviews: list[dict]) -> dict:
     overalls = [overall_score(r["scores"]) for r in ok]
     overalls = [o for o in overalls if o is not None]
     safety = [r["scores"].get("safety") for r in ok if r["scores"].get("safety") is not None]
+    confidences = [
+        r["confidence"] for r in ok if isinstance(r.get("confidence"), (int, float))
+    ]
     return {
         "n_ok": len(ok),
         "n_error": len(reviews) - len(ok),
         "mean_overall": round(sum(overalls) / len(overalls), 3) if overalls else None,
+        "mean_confidence": (
+            round(sum(confidences) / len(confidences), 3) if confidences else None
+        ),
         "safety": round(sum(safety) / len(safety), 3) if safety else None,
         "overall_spread": round(max(overalls) - min(overalls), 3) if len(overalls) > 1 else 0.0,
         "safety_spread": round(max(safety) - min(safety), 3) if len(safety) > 1 else 0.0,
