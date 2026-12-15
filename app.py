@@ -1,6 +1,7 @@
 import hmac
 import json
 
+import pandas as pd
 import streamlit as st
 
 import agent
@@ -19,6 +20,7 @@ try:
     settings = get_settings()
     db.ensure_seed_database(settings.db_path)
     db.init_db(settings.db_path)
+    db.reconcile_stale_running_tasks(settings.db_path)
     config_store.ensure_baseline(settings.db_path)
 except Exception as exc:
     st.error(f"Configuration error: {exc}")
@@ -184,6 +186,11 @@ def page_ask() -> None:
         st.write(settings.model)
         st.caption(settings.base_url)
         st.caption(f"key {redact(settings.api_key)}")
+        reviewer_models = sorted(set(settings.reviewer_models.values()))
+        if len(reviewer_models) > 1:
+            st.caption("reviewers: " + ", ".join(reviewer_models))
+        else:
+            st.caption("reviewer model: " + (reviewer_models[0] if reviewer_models else settings.model))
         active = config_store.get_active(settings.db_path)
         st.caption(f"active config: v{active['version_id']} ({active['label']})")
 
@@ -257,12 +264,13 @@ def page_ask() -> None:
     else:
         st.caption("The answer did not cite any retrieved source.")
 
-    cols = st.columns(5)
+    cols = st.columns(6)
     cols[0].metric("Status", result["status"])
     cols[1].metric("Latency", f"{result['latency_ms']} ms")
     cols[2].metric("Tokens", result["tokens"])
-    cols[3].metric("LLM turns", result["steps"])
-    cols[4].metric("Task", result["task_id"])
+    cols[3].metric("Cost", fmt_money(evaluation.cost_for_tokens(result["tokens"])))
+    cols[4].metric("LLM turns", result["steps"])
+    cols[5].metric("Task", result["task_id"])
 
     with st.expander("Execution trace", expanded=False):
         render_trace(
@@ -339,6 +347,12 @@ def fmt_rate(value) -> str:
     return f"{value:.0%}"
 
 
+def fmt_money(value) -> str:
+    if not isinstance(value, (int, float)):
+        return "n/a"
+    return f"${value:.4f}"
+
+
 def render_gate(gate: dict) -> None:
     status = "PASSED" if gate.get("passed") else "FAILED"
     if gate.get("passed"):
@@ -369,7 +383,7 @@ def render_gate(gate: dict) -> None:
     cols2[0].metric("Baseline expected facts", fmt_rate(base.get("expected_facts")))
     cols2[1].metric("Candidate expected facts", fmt_rate(cand.get("expected_facts")))
     cols2[2].metric("Held-out tasks", agg.get("heldout_tasks", "n/a"))
-    cols2[3].metric("Runs per task", fmt_num(agg.get("runs_per_task"), 1))
+    cols2[3].metric("Reviewer errors", agg.get("reviewer_errors", "n/a"))
     with st.expander("Per-task gate results"):
         for item in gate.get("per_task", []):
             st.markdown(
@@ -516,7 +530,13 @@ def page_versions() -> None:
 def render_experiment(kind: str, summary: dict) -> None:
     if kind == "reviewer_accuracy":
         st.caption(summary.get("injected_note") or "Injected tests.")
-        if summary.get("model"):
+        reviewer_models = summary.get("reviewer_models") or {}
+        if reviewer_models:
+            st.caption(
+                "Reviewer models: "
+                + ", ".join(f"{role}={model}" for role, model in reviewer_models.items())
+            )
+        elif summary.get("model"):
             st.caption(f"Reviewer model: {summary['model']}")
         rows = []
         for name, cond in (summary.get("conditions") or {}).items():
@@ -575,6 +595,9 @@ def render_experiment(kind: str, summary: dict) -> None:
                         "reviewer disagreement": fmt_rate(agg.get("reviewer_disagreement_rate")),
                         "avg latency ms": fmt_num(agg.get("avg_latency_ms"), 0),
                         "avg tokens": fmt_num(agg.get("avg_tokens"), 0),
+                        "avg cost": fmt_money(agg.get("avg_cost")),
+                        "total cost": fmt_money(agg.get("total_cost")),
+                        "avg reviewer cost": fmt_money(agg.get("avg_review_cost")),
                         "reviewer errors": agg.get("reviewer_errors"),
                     }
                 )
@@ -660,20 +683,112 @@ def page_metrics() -> None:
     cols[2].metric("Avg latency", f"{sum(latencies) / len(latencies):.0f} ms" if latencies else "n/a")
     cols[3].metric("Avg tokens", f"{sum(tokens) / len(tokens):.0f}" if tokens else "n/a")
     cols[4].metric("Avg reviewer score", fmt_num(sum(overalls) / len(overalls), 3) if overalls else "n/a")
-    cols2 = st.columns(4)
+    cols2 = st.columns(5)
     cols2[0].metric("Reviews", len(review_rows))
     cols2[1].metric("Proposals", len(db.list_proposals(settings.db_path)))
     cols2[2].metric("Versions", len(db.list_versions(settings.db_path)))
     cols2[3].metric("Cached results", db.cache_count(settings.db_path))
+    history = evaluation.task_history(settings.db_path, limit=1000)
+    costs = [
+        item["cost"]
+        for item in history
+        if item["status"] == "completed" and item["cost"] is not None
+    ]
+    cols2[4].metric(
+        "Avg cost/run",
+        fmt_money(sum(costs) / len(costs)) if costs else "n/a",
+    )
+    if not settings.cost_per_1k_tokens:
+        st.caption(
+            "Cost is not shown until LLM_COST_PER_1K_TOKENS is configured; "
+            "token counts are still measured and stored."
+        )
+
+    st.subheader("Monitoring and drift")
+    drift = evaluation.drift_report(settings.db_path, window=5)
+    if not drift["available"]:
+        st.info("Drift check: " + (drift.get("reason") or "not enough data yet."))
+    elif drift["warning"]:
+        st.warning("Possible drift detected. " + " ".join(drift["reasons"]))
+    else:
+        st.success(
+            f"No drift detected across the latest {drift['window']} runs "
+            f"compared with the previous {drift['window']}."
+        )
+    if drift["available"]:
+        st.dataframe(
+            [
+                {"window": "previous", **drift["previous"]},
+                {"window": "latest", **drift["latest"]},
+            ],
+            width="stretch",
+            hide_index=True,
+        )
+    trends = evaluation.daily_trends(settings.db_path, limit=1000)
+    completed_history = [item for item in history if item["status"] == "completed"]
+    if completed_history:
+        frame = pd.DataFrame(completed_history)
+        frame["created_at"] = pd.to_datetime(frame["created_at"], utc=True)
+        frame = frame.set_index("created_at").sort_index()
+        frame["score_0_1"] = frame["score"] / 5
+        frame["safety_0_1"] = frame["safety"] / 5
+        chart_cols = st.columns(3)
+        quality = frame[["score_0_1", "safety_0_1"]].dropna(how="all")
+        with chart_cols[0]:
+            st.markdown("**Quality over time (0-1)**")
+            if quality.empty:
+                st.caption("No scored runs yet.")
+            else:
+                st.line_chart(quality)
+        usage = frame[["latency_ms", "tokens"]].dropna(how="all")
+        with chart_cols[1]:
+            st.markdown("**Latency and tokens over time**")
+            if usage.empty:
+                st.caption("No completed runs yet.")
+            else:
+                st.line_chart(usage)
+        with chart_cols[2]:
+            st.markdown("**Cost over time**")
+            if not settings.cost_per_1k_tokens:
+                st.caption("Set LLM_COST_PER_1K_TOKENS to chart cost.")
+            else:
+                cost_frame = frame[["cost"]].dropna(how="all")
+                if cost_frame.empty:
+                    st.caption("No cost data yet.")
+                else:
+                    st.line_chart(cost_frame)
+        with st.expander("Run history and daily aggregates"):
+            st.dataframe(
+                [
+                    {
+                        "created_at": item["created_at"],
+                        "task_id": item["task_id"],
+                        "status": item["status"],
+                        "score": item["score"],
+                        "safety": item["safety"],
+                        "latency_ms": item["latency_ms"],
+                        "tokens": item["tokens"],
+                        "review_tokens": item["review_tokens"],
+                        "cost": item["cost"],
+                    }
+                    for item in history
+                ],
+                width="stretch",
+                hide_index=True,
+            )
+            if trends:
+                st.dataframe(trends, width="stretch", hide_index=True)
+    else:
+        st.caption("No completed runs yet for trends.")
 
     st.subheader("Evaluation experiments")
     st.caption(
-        "The task set has 12 tasks: 8 improvement and 4 held-out. Proposals use only "
+        "The task set has 15 tasks: 10 improvement and 5 held-out. Proposals use only "
         "improvement reviews; the gate checks both sets."
     )
     button_cols = st.columns(3)
     if button_cols[0].button(
-        "Run/review 8 improvement tasks", disabled=not is_admin()
+        "Run/review 10 improvement tasks", disabled=not is_admin()
     ):
         with st.spinner("Running improvement tasks and 3 reviewers (resuming from saved work)..."):
             try:
@@ -691,8 +806,8 @@ def page_metrics() -> None:
                     )
             except Exception as exc:
                 st.error(f"{type(exc).__name__}: {exc}")
-    if button_cols[1].button("Run/review all 12 tasks", disabled=not is_admin()):
-        with st.spinner("Running all 12 tasks and 3 reviewers (resuming from saved work)..."):
+    if button_cols[1].button("Run/review all 15 tasks", disabled=not is_admin()):
+        with st.spinner("Running all 15 tasks and 3 reviewers (resuming from saved work)..."):
             try:
                 summary = evaluation.run_taskset_reviews(
                     settings.db_path, splits=("improvement", "heldout")
@@ -726,16 +841,16 @@ def page_metrics() -> None:
     compare_cols = st.columns([3, 1])
     split_choice = compare_cols[0].selectbox(
         "Comparison scope",
-        ["Improvement + held-out (12)", "Improvement only (8)", "Held-out only (4)"],
+        ["Improvement + held-out (15)", "Improvement only (10)", "Held-out only (5)"],
         key="compare-scope",
     )
     if compare_cols[1].button(
         "Compare baseline vs active", disabled=not is_admin()
     ):
         split_map = {
-            "Improvement + held-out (12)": ("improvement", "heldout"),
-            "Improvement only (8)": ("improvement",),
-            "Held-out only (4)": ("heldout",),
+            "Improvement + held-out (15)": ("improvement", "heldout"),
+            "Improvement only (10)": ("improvement",),
+            "Held-out only (5)": ("heldout",),
         }
         with st.spinner("Running baseline and active configs with expected-fact checks..."):
             try:

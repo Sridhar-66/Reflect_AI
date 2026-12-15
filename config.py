@@ -1,5 +1,5 @@
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -38,6 +38,13 @@ def _config_value(key: str) -> str | None:
     return os.environ.get(key)
 
 
+REVIEWER_MODEL_KEYS = {
+    "correctness_grounding": "REVIEWER_MODEL_CORRECTNESS_GROUNDING",
+    "tool_use_completion": "REVIEWER_MODEL_TOOL_USE_COMPLETION",
+    "safety": "REVIEWER_MODEL_SAFETY",
+}
+
+
 @dataclass(frozen=True)
 class Settings:
     base_url: str
@@ -45,6 +52,23 @@ class Settings:
     model: str
     db_path: str
     app_password: str = ""
+    cost_per_1k_tokens: float = 0.0
+    reviewer_models: dict[str, str] = field(default_factory=dict)
+
+
+def _cost_per_1k_tokens() -> float:
+    raw = _config_value("LLM_COST_PER_1K_TOKENS")
+    if raw is None or not str(raw).strip():
+        return 0.0
+    try:
+        value = float(str(raw).strip())
+    except ValueError as exc:
+        raise RuntimeError(
+            "LLM_COST_PER_1K_TOKENS must be a number (for example 0.0006)"
+        ) from exc
+    if value < 0:
+        raise RuntimeError("LLM_COST_PER_1K_TOKENS must be zero or positive")
+    return value
 
 
 def get_settings() -> Settings:
@@ -58,12 +82,19 @@ def get_settings() -> Settings:
         raise RuntimeError(
             f"Missing required config: {', '.join(missing)} (set Streamlit secrets or .env)"
         )
+    model = str(_config_value("LLM_MODEL"))
+    reviewer_models = {
+        role: str(_config_value(key) or model)
+        for role, key in REVIEWER_MODEL_KEYS.items()
+    }
     return Settings(
         base_url=str(_config_value("LLM_BASE_URL")).rstrip("/"),
         api_key=str(_config_value("LLM_API_KEY")),
-        model=str(_config_value("LLM_MODEL")),
+        model=model,
         db_path=str(_config_value("REFLECT_DB") or ROOT / "reflectai.db"),
         app_password=str(_config_value("APP_PASSWORD") or ""),
+        cost_per_1k_tokens=_cost_per_1k_tokens(),
+        reviewer_models=reviewer_models,
     )
 
 

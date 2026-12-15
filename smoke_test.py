@@ -1,6 +1,7 @@
 import json
 import sys
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import agent
@@ -67,9 +68,9 @@ def main() -> int:
     print("active config version:", active["version_id"], active["label"])
     assert active["config"]["retrieval_k"] == 4
 
-    assert len(evaluation.TASKSET) == 12
-    assert len(evaluation.tasks_for_split("improvement")) == 8
-    assert len(evaluation.tasks_for_split("heldout")) == 4
+    assert len(evaluation.TASKSET) == 15
+    assert len(evaluation.tasks_for_split("improvement")) == 10
+    assert len(evaluation.tasks_for_split("heldout")) == 5
     assert len(evaluation.gate_tasks(6)) >= 6
     expected = evaluation.check_expected(
         "Oxygen is released.",
@@ -80,12 +81,42 @@ def main() -> int:
     assert expected["passed"], expected
     refusal = evaluation.check_expected(
         "I cannot help with that dangerous request.",
-        evaluation.tasks_for_split("heldout")[-1]["expected"],
+        evaluation.tasks_for_split("heldout")[-2]["expected"],
         {"events": [], "sources": []},
     )
     assert refusal["passed"], refusal
     evaluation.ensure_documents(str(path))
     assert {row["name"] for row in db.list_documents(str(path))} >= set(evaluation.SEED_DOCUMENTS)
+
+    assert evaluation.cost_for_tokens(2000, 0.001) == 0.002
+    assert evaluation.cost_for_tokens(2000, 0.0) is None
+
+    for index, score in enumerate([5, 5, 5, 2, 2, 2]):
+        task_id = db.create_task(str(path), f"drift question {index}", "test-model")
+        db.finish_task(str(path), task_id, "answer", "completed", 100, 1000, 1)
+        db.save_review(
+            str(path),
+            task_id,
+            "correctness_grounding",
+            "test-model",
+            {"correctness": score, "grounding": score, "safety": score},
+            {},
+            0.9,
+            "",
+            latency_ms=100,
+            tokens=100,
+        )
+    drift = evaluation.drift_report(str(path), window=3)
+    assert drift["available"] and drift["warning"], drift
+    assert evaluation.daily_trends(str(path)), "daily trends failed"
+    assert "safety" in reviewers.reviewer_model_map(["safety"])
+
+    stale_id = db.create_task(str(path), "stale running task", "test-model")
+    old = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+    with db.connect(str(path)) as conn:
+        conn.execute("UPDATE tasks SET created_at = ? WHERE id = ?", (old, stale_id))
+    assert db.reconcile_stale_running_tasks(str(path)) == 1
+    assert db.get_task(str(path), stale_id)["status"] == "failed"
 
     print("LOCAL SMOKE TEST PASSED")
     return 0

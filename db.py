@@ -2,7 +2,7 @@ import json
 import re
 import shutil
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -54,6 +54,8 @@ CREATE TABLE IF NOT EXISTS reviews (
     confidence REAL,
     suggestion TEXT,
     status TEXT NOT NULL DEFAULT 'ok',
+    latency_ms INTEGER,
+    tokens INTEGER,
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS proposals (
@@ -121,8 +123,9 @@ def init_db(db_path: str) -> None:
     with connect(db_path) as conn:
         conn.executescript(SCHEMA)
         cols = {row[1] for row in conn.execute("PRAGMA table_info(reviews)")}
-        if "status" not in cols:
-            conn.execute("ALTER TABLE reviews ADD COLUMN status TEXT NOT NULL DEFAULT 'ok'")
+        for column, kind in (("status", "TEXT NOT NULL DEFAULT 'ok'"), ("latency_ms", "INTEGER"), ("tokens", "INTEGER")):
+            if column not in cols:
+                conn.execute(f"ALTER TABLE reviews ADD COLUMN {column} {kind}")
         task_cols = {row[1] for row in conn.execute("PRAGMA table_info(tasks)")}
         for column, kind in (
             ("split", "TEXT"),
@@ -132,6 +135,31 @@ def init_db(db_path: str) -> None:
         ):
             if column not in task_cols:
                 conn.execute(f"ALTER TABLE tasks ADD COLUMN {column} {kind}")
+
+
+def reconcile_stale_running_tasks(db_path: str, max_age_seconds: int = 3600) -> int:
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=max_age_seconds)
+    stale: list[int] = []
+    with connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT id, created_at FROM tasks WHERE status = 'running'"
+        ).fetchall()
+        for row in rows:
+            try:
+                created = datetime.fromisoformat(str(row["created_at"]))
+            except ValueError:
+                stale.append(int(row["id"]))
+                continue
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=timezone.utc)
+            if created < cutoff:
+                stale.append(int(row["id"]))
+        if stale:
+            conn.executemany(
+                "UPDATE tasks SET status = 'failed' WHERE id = ?",
+                [(task_id,) for task_id in stale],
+            )
+    return len(stale)
 
 
 def _chunk_text(text: str, size: int = 1200, overlap: int = 200) -> list[str]:
@@ -280,11 +308,14 @@ def save_review(
     confidence: float,
     suggestion: str,
     status: str = "ok",
+    latency_ms: int | None = None,
+    tokens: int | None = None,
 ) -> int:
     with connect(db_path) as conn:
         cur = conn.execute(
             "INSERT INTO reviews (task_id, role, model, scores_json, evidence_json, confidence, "
-            "suggestion, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "suggestion, status, latency_ms, tokens, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 task_id,
                 role,
@@ -294,6 +325,8 @@ def save_review(
                 confidence,
                 suggestion,
                 status,
+                latency_ms,
+                tokens,
                 now(),
             ),
         )

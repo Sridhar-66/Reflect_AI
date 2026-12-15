@@ -57,6 +57,15 @@ Hard rules:
 """
 
 
+def reviewer_model_map(roles: list[str] | None = None, model: str | None = None) -> dict[str, str]:
+    settings = get_settings()
+    roles = roles or list(ROLE_SPECS)
+    return {
+        role: model or settings.reviewer_models.get(role) or settings.model
+        for role in roles
+    }
+
+
 def normalize_events(events: list) -> list[dict]:
     out = []
     for event in events:
@@ -158,8 +167,8 @@ def review_trace(
     speed_delay: float = 1.0,
 ) -> list[dict]:
     settings = get_settings()
-    model = model or settings.model
     roles = roles or list(ROLE_SPECS)
+    model_map = reviewer_model_map(roles, model)
     trace_text = build_trace_text(question, events)
     client = openai.OpenAI(
         base_url=settings.base_url,
@@ -172,6 +181,7 @@ def review_trace(
         if i and speed_delay:
             time.sleep(speed_delay)
         spec = ROLE_SPECS[role]
+        role_model = model_map[role]
         prompt = (
             f"ROLE: {spec['label']} reviewer.\n{spec['focus']}\n\n"
             f"TRACE:\n{trace_text}\n\nReturn only the JSON object."
@@ -179,7 +189,7 @@ def review_trace(
         record = {
             "role": role,
             "label": spec["label"],
-            "model": model,
+            "model": role_model,
             "status": "ok",
             "scores": {},
             "criticisms": [],
@@ -199,7 +209,7 @@ def review_trace(
             try:
                 resp = _call(
                     client,
-                    model=model,
+                    model=role_model,
                     messages=[
                         {"role": "system", "content": REVIEWER_SYSTEM},
                         {"role": "user", "content": prompt},
@@ -265,6 +275,8 @@ def run_reviews_for_task(task_id: int, db_path: str, model: str | None = None) -
             record["confidence"],
             record["suggested_change"],
             status=record["status"],
+            latency_ms=record.get("latency_ms"),
+            tokens=record.get("tokens"),
         )
     return results
 

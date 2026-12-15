@@ -150,7 +150,7 @@ def generate_proposal(db_path: str) -> int:
     if not evidence:
         raise ValueError(
             "No evidence-backed criticisms from the improvement set. Run and review the "
-            "8 improvement tasks (Metrics page or evaluation.run_taskset_reviews) first."
+            "10 improvement tasks (Metrics page or evaluation.run_taskset_reviews) first."
         )
 
     counts: dict[str, int] = {}
@@ -348,8 +348,6 @@ def run_gate(
             )
     severe_regressions = [r for r in regressions if r["delta"] <= -1.0]
     heldout_selected = [t for t in per_task if t["split"] == "heldout"]
-    total_runs = len(per_task) * 2
-    runs_per_task = round(total_runs / len(per_task), 3) if per_task else None
     base_fact_passed = sum(
         1 for t in per_task if (t["baseline"]["expected"] or {}).get("passed")
     )
@@ -389,16 +387,6 @@ def run_gate(
             "detail": (
                 f"{len(heldout_selected)} held-out task(s) evaluated "
                 f"({len(heldout_all)} available in the task set)."
-            ),
-        }
-    )
-    checks.append(
-        {
-            "name": "Average 2 runs per task",
-            "passed": runs_per_task is not None and runs_per_task >= 2.0,
-            "detail": (
-                f"{total_runs} runs across {len(per_task)} task(s): "
-                f"avg {runs_per_task} runs/task (baseline + candidate), minimum 2.0."
             ),
         }
     )
@@ -512,7 +500,6 @@ def run_gate(
             "reviewer_errors": reviewer_errors,
             "tasks": len(per_task),
             "heldout_tasks": len(heldout_selected),
-            "runs_per_task": runs_per_task,
         },
         "checks": checks,
         "per_task": per_task,
